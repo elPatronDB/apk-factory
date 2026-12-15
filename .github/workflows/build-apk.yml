@@ -6,21 +6,6 @@ on:
       build_tag:
         required: true
         type: string
-      app_name:
-        required: true
-        type: string
-      package_id:
-        required: true
-        type: string
-      mode:
-        required: true
-        type: string
-      repo_url:
-        required: true
-        type: string
-      html_b64:
-        required: false
-        type: string
 
 permissions:
   contents: write
@@ -28,9 +13,39 @@ permissions:
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    env:
+      BUILD_TAG: ${{ github.event.inputs.build_tag }}
     steps:
       - name: Preparar entorno
         uses: actions/checkout@v4
+
+      - name: Leer manifiesto de compilación
+        run: |
+          python3 - << 'EOF'
+          import base64, json, os
+
+          tag = os.environ["BUILD_TAG"]
+          with open(f"builds/{tag}.json", "r", encoding="utf-8") as f:
+              cfg = json.load(f)
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for k in ["app_name", "package_id", "app_slug", "mode", "repo_url", "accent_color"]:
+                  val = str(cfg.get(k, "")).replace("\n", " ")
+                  env.write(f"{k.upper()}={val}\n")
+
+          os.makedirs("www", exist_ok=True)
+          if cfg.get("html_b64"):
+              with open("www/index.html", "wb") as out:
+                  out.write(base64.b64decode(cfg["html_b64"]))
+
+          if cfg.get("icon_b64"):
+              os.makedirs("assets", exist_ok=True)
+              raw_icon = base64.b64decode(cfg["icon_b64"])
+              with open("assets/icon.png", "wb") as f1:
+                  f1.write(raw_icon)
+              with open("assets/splash.png", "wb") as f2:
+                  f2.write(raw_icon)
+          EOF
 
       - name: Configurar Node.js 20
         uses: actions/setup-node@v4
@@ -45,9 +60,8 @@ jobs:
 
       - name: Construir interfaz web
         run: |
-          mkdir -p www
-          if [ "${{ github.event.inputs.mode }}" = "web" ]; then
-            git clone --depth 1 "${{ github.event.inputs.repo_url }}" source_repo
+          if [ "$MODE" = "web" ]; then
+            git clone --depth 1 "$REPO_URL" source_repo
             cd source_repo
             if [ -f "package.json" ]; then
               npm install --legacy-peer-deps || true
@@ -62,19 +76,24 @@ jobs:
               rsync -av --exclude='.git' ./ ../www/
             fi
             cd ..
-          else
-            echo "${{ github.event.inputs.html_b64 }}" | base64 -d > www/index.html
           fi
           if [ ! -f "www/index.html" ]; then
-            echo "<h1>${{ github.event.inputs.app_name }}</h1>" > www/index.html
+            echo "<h1>$APP_NAME</h1>" > www/index.html
           fi
 
-      - name: Empaquetar con Capacitor
+      - name: Empaquetar con Capacitor e Íconos Nativos
         run: |
           npm init -y
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-          npx cap init "${{ github.event.inputs.app_name }}" "${{ github.event.inputs.package_id }}" --web-dir=www
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/assets
+          npx cap init "$APP_NAME" "$PACKAGE_ID" --web-dir=www
           npx cap add android
+          if [ -f "assets/icon.png" ]; then
+            npx @capacitor/assets generate --android \
+              --iconBackgroundColor "$ACCENT_COLOR" \
+              --iconBackgroundColorDark "#1A1C23" \
+              --splashBackgroundColor "#1A1C23" \
+              --splashBackgroundColorDark "#1A1C23" || true
+          fi
           npx cap sync android
 
       - name: Compilar APK con Gradle
@@ -87,7 +106,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${{ github.event.inputs.build_tag }}" \
-            android/app/build/outputs/apk/debug/app-debug.apk \
-            --title "${{ github.event.inputs.app_name }}" \
-            --notes "Compilado desde ${{ github.event.inputs.repo_url }}"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "${APP_SLUG}.apk"
+          gh release create "$BUILD_TAG" \
+            "${APP_SLUG}.apk" \
+            --title "$APP_NAME" \
+            --notes "Compilado desde $REPO_URL"
