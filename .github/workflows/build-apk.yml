@@ -29,13 +29,13 @@ jobs:
               cfg = json.load(f)
 
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-              for k in ["app_name", "package_id", "app_slug", "mode", "repo_url", "accent_color"]:
+              for k in ["app_name", "package_id", "app_slug", "mode", "repo_url", "web_subdir", "accent_color"]:
                   val = str(cfg.get(k, "")).replace("\n", " ")
                   env.write(f"{k.upper()}={val}\n")
 
           os.makedirs("www", exist_ok=True)
           if cfg.get("html_b64"):
-              with open("www/index.html", "wb") as out:
+              with open("fallback.html", "wb") as out:
                   out.write(base64.b64decode(cfg["html_b64"]))
 
           if cfg.get("icon_b64"):
@@ -58,27 +58,34 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Construir interfaz web
+      - name: Construir interfaz web o aplicar UI inteligente
         run: |
           if [ "$MODE" = "web" ]; then
             git clone --depth 1 "$REPO_URL" source_repo
-            cd source_repo
-            if [ -f "package.json" ]; then
-              npm install --legacy-peer-deps || true
-              npm run build || true
-              if [ -d "dist" ]; then cp -r dist/* ../www/;
-              elif [ -d "build" ]; then cp -r build/* ../www/;
-              elif [ -d "out" ]; then cp -r out/* ../www/;
-              else
-                rsync -av --exclude='node_modules' --exclude='.git' ./ ../www/
+            TARGET_DIR="source_repo/${WEB_SUBDIR:-.}"
+            if [ -d "$TARGET_DIR" ]; then
+              cd "$TARGET_DIR"
+              if [ -f "package.json" ]; then
+                npm install --legacy-peer-deps || true
+                npm run build || true
+                if [ -d "dist" ]; then cp -r dist/* "$GITHUB_WORKSPACE/www/";
+                elif [ -d "build" ]; then cp -r build/* "$GITHUB_WORKSPACE/www/";
+                elif [ -d "out" ]; then cp -r out/* "$GITHUB_WORKSPACE/www/";
+                fi
+              elif [ -f "index.html" ]; then
+                rsync -av --exclude='.git' ./ "$GITHUB_WORKSPACE/www/"
               fi
-            else
-              rsync -av --exclude='.git' ./ ../www/
+              cd "$GITHUB_WORKSPACE"
             fi
-            cd ..
           fi
-          if [ ! -f "www/index.html" ]; then
-            echo "<h1>$APP_NAME</h1>" > www/index.html
+
+          # Si no hay index.html válido o quedó sin compilar (/src/main), usar la app generada por IA
+          if [ ! -f "www/index.html" ] || grep -q 'src="/src/' "www/index.html"; then
+            if [ -f "fallback.html" ]; then
+              cp fallback.html www/index.html
+            else
+              echo "<h1>$APP_NAME</h1>" > www/index.html
+            fi
           fi
 
       - name: Empaquetar con Capacitor e Íconos Nativos
